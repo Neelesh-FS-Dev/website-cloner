@@ -1,4 +1,18 @@
-# Clone a website
+# Clone a website from a web page
+
+Start the page once:
+
+```bash
+python3 webui.py
+```
+
+Open http://127.0.0.1:8700, paste a URL, press Clone. The output appears live, and finished clones are listed
+underneath with `open` (serves the clone on its own port) and `zip` (downloads it). It runs one clone at a time.
+Stop it with Ctrl+C.
+
+This page runs on this computer only: cloning needs Chromium and a writable disk.
+
+# Clone a website from the terminal
 
 From this folder, run:
 
@@ -67,5 +81,5 @@ Open http://localhost:8765/. The page reloads once on the first visit, when the 
 # Run the tests
 
 ```bash
-.venv/bin/python -m unittest test_clone_site
+.venv/bin/python -m unittest test_clone_site test_webui
 ```

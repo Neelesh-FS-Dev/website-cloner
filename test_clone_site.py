@@ -120,9 +120,24 @@ class RewriteTest(unittest.TestCase):
         self.assertNotIn("integrity", out)
         self.assertNotIn("default-src", out)
 
+    def test_script_textarea_and_comment_bodies_are_left_alone(self):
+        f = lambda raw: "L"  # a URL in script text is the service worker's job, not the rewriter's
+        self.assertIn('var u="/a.png"', clone_site.rewrite_html('<script>var u="/a.png"</script>', f))
+        self.assertIn('<img src="/a.png">', clone_site.rewrite_html('<textarea><img src="/a.png"></textarea>', f))
+        self.assertIn('<!-- <img src="/a.png"> -->', clone_site.rewrite_html('<!-- <img src="/a.png"> -->', f))
+        self.assertIn('src="L"', clone_site.rewrite_html('<script>0</script><img src="/a.png">', f))
+
+    def test_sprite_and_srcset_edge_cases(self):
+        scanner = clone_site.Scanner()
+        scanner.feed('<svg><use href="/sprite.svg#i"/></svg><svg><use xlink:href="/old.svg#j"/></svg>')
+        self.assertEqual(scanner.assets, ["/sprite.svg#i", "/old.svg#j"])
+        self.assertEqual(scanner.links, [])  # a sprite is a file, not a page to crawl
+        self.assertEqual(clone_site.absolute("http://x.test/", "/sprite.svg#i"), "http://x.test/sprite.svg")
+
     def test_srcset_keeps_commas_inside_urls(self):
         self.assertEqual(clone_site.srcset_urls("/w_1,h_2/a.png 1x, /b.png 2x"), ["/w_1,h_2/a.png", "/b.png"])
         self.assertEqual(clone_site.srcset_urls("a.png 1x,b.png 2x"), ["a.png", "b.png"])
+        self.assertEqual(clone_site.srcset_urls("hero.png,hero@2x.webp"), ["hero.png", "hero@2x.webp"])
 
     def test_meta_charset_is_honoured(self):
         data = '<meta charset="shift_jis">日本語'.encode("shift_jis")
@@ -353,7 +368,7 @@ class BrowserCloneTest(unittest.TestCase):
         self.addCleanup(clone.server_close)
         self.addCleanup(clone.shutdown)
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(channel="chrome")
+            browser = clone_site.open_browser(playwright)
             page = browser.new_page()
             page.goto(f"http://127.0.0.1:{clone.server_port}/index.html")
             page.wait_for_function("navigator.serviceWorker.controller")

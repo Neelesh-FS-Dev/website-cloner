@@ -82,7 +82,9 @@ KEEP_BODY = re.compile(r"""(?P<open><(?P<tag>script|textarea)\b(?:[^>"']|"[^"]*"
 STYLE_BLOCK = re.compile(r"(<style\b[^>]*>)(.*?)(</style>)", re.S | re.I)
 META_CHARSET = re.compile(r"""(<meta[^>]*charset=["']?|@charset\s+["'])([\w-]+)""", re.I)
 SNIFF_CHARSET = re.compile(META_CHARSET.pattern.encode(), re.I)
-SRCSET_SPLIT = re.compile(r",\s+|(?<=\d[wx]),")  # plain commas are legal inside srcset URLs
+SRCSET_EXTS = ("png", "jpg", "jpeg", "webp", "avif", "gif", "svg")
+# plain commas are legal inside srcset URLs, so split only on ", ", after a descriptor, or after an image name
+SRCSET_SPLIT = re.compile(r",\s+|(?<=\d[wx]),|(?:" + "|".join(rf"(?<=\.{e})" for e in SRCSET_EXTS) + r"),", re.I)
 DATA_URL = re.compile(rf"""[^\s,"'<>]+\.(?:{ASSET_EXTS})(?:\?\S*)?""", re.I)
 JS_URL = re.compile(rf"""["'`]((?:https?:)?[^"'`\s<>(){{}}]+\.(?:{ASSET_EXTS})(?:\?[^"'`\s]*)?)["'`]""", re.I)
 HEAD_TAG = re.compile(r"<head\b[^>]*>", re.I)
@@ -185,7 +187,7 @@ class Options:
     max_pages: int = 200
     max_depth: int = 10
     max_assets: int = 20000
-    max_bytes: int = 100 * 1024 * 1024
+    max_bytes: int = 32 * 1024 * 1024
     workers: int = 8
     timeout: float = 20
     respect_robots: bool = False
@@ -209,6 +211,8 @@ class Scanner(HTMLParser):
             self.base = values.get("href")
         if tag in ("a", "area") and "href" in values:
             self.links.append(values["href"])
+        if tag in ("use", "image"):  # icon sprites: <use href="sprite.svg#menu">
+            self.assets += [values[name] for name in ("href", "xlink:href") if name in values][:1]
         if tag == "link" and "href" in values and set(values.get("rel", "").lower().split()) & ASSET_LINK_RELS:
             self.assets.append(values["href"])
         self.assets += [values[name] for name in ("src", "poster", "data-src", "data-lazy-src") if name in values]
@@ -383,18 +387,24 @@ class Cloner:
         self.capped = 0        # URLs dropped by --max-pages or --max-assets
         self.live_stats = {}   # page URL -> PAGE_STATS on the live site
         self.replay = None     # what verify found
+        self.dead = set()      # URLs the live site does not have either, so replay must not report them
 
     def say(self, text):
         if self.opts.verbose:
             print(text, file=sys.stderr, flush=True)
 
     def run(self):
-        if (self.out / "_clone" / "manifest.json").is_file():
-            shutil.rmtree(self.out)
-        elif any(self.out.iterdir()) if self.out.is_dir() else False:
+        clone = (self.out / "_clone" / "manifest.json").is_file()
+        if not clone and self.out.is_dir() and any(self.out.iterdir()):
             raise SystemExit(f"{self.out} already exists and is not a clone. Move it, or pass another --out.")
         if not self.allowed(self.start):
             raise SystemExit(f"robots.txt disallows {self.start}")
+        try:
+            fetch(self.start, self.opts)  # before the rmtree below: a run that cannot start must not lose the old clone
+        except (OSError, ValueError, http.client.HTTPException) as err:
+            raise SystemExit(f"Could not fetch {self.start}: {err}")
+        if clone:
+            shutil.rmtree(self.out)
         self.pages[self.start] = (page_local(self.start), 0)
         self.say("Downloading pages and files...")
         self.crawl([self.start])
@@ -407,7 +417,6 @@ class Cloner:
         if self.opts.browser:
             self.say("Testing the clone with the network cut off...")
             self.stage("verify", self.verify)
-        self.out.mkdir(parents=True, exist_ok=True)
         manifest = {
             "start": self.start,
             "pages": {url: local for url, (local, _) in self.pages.items()},
@@ -615,19 +624,13 @@ class Cloner:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(META_CHARSET.sub(r"\1utf-8", text), encoding="utf-8")
 
-    def open_browser(self, playwright):
-        try:
-            return playwright.chromium.launch(channel="chrome")
-        except Exception:
-            return playwright.chromium.launch()  # no Chrome installed: use Playwright's own Chromium
-
     def capture(self):
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
             raise SystemExit("The browser stages need Playwright (see RUN.md), or pass --no-browser.")
         with sync_playwright() as playwright:
-            browser = self.open_browser(playwright)
+            browser = open_browser(playwright)
             for name, width, height, scale in VIEWPORTS:
                 context = browser.new_context(viewport={"width": width, "height": height}, device_scale_factor=scale,
                                               user_agent=USER_AGENT, service_workers="block")
@@ -734,7 +737,7 @@ class Cloner:
         base = f"http://127.0.0.1:{server.server_port}/"
         try:
             with sync_playwright() as playwright:
-                browser = self.open_browser(playwright)
+                browser = open_browser(playwright)
                 for _ in range(MAX_VERIFY_ROUNDS):
                     self.replay = self.replay_once(browser, base)
                     new = [self.add_asset(self.origin + "/", url) for url in self.replay["missing"]]
@@ -742,6 +745,8 @@ class Cloner:
                         break
                     self.crawl([url for url in new if url])
                     self.finish()
+                else:
+                    self.replay = self.replay_once(browser, base)  # the last round downloaded: re-check before reporting
                 browser.close()
         finally:
             server.shutdown()
@@ -804,12 +809,21 @@ class Cloner:
                 "differences_from_live": differences}
 
 
+def open_browser(playwright):
+    try:
+        return playwright.chromium.launch(channel="chrome")
+    except Exception:
+        return playwright.chromium.launch()  # no Chrome installed: use Playwright's own Chromium
+
+
 def differs(key, live, clone):
     """Whether a page stat shows a real loss. Fonts can only be lost, and small hosting badges add a few nodes."""
     if isinstance(live, list):
         return live != clone
     if key == "fonts":
         return clone < live
+    if key == "height":  # a late font or a running animation moves it by more than a few pixels
+        return abs(clone - live) > max(200, live * 0.15)
     return abs(clone - live) > max(5 if key == "nodes" else 2, live * 0.02)
 
 
@@ -827,7 +841,7 @@ def main():
     parser.add_argument("--max-assets", type=int, default=Options.max_assets)
     parser.add_argument("--workers", type=int, default=Options.workers, help="parallel downloads")
     parser.add_argument("--max-bytes", type=int, default=Options.max_bytes, help="largest single file to save")
-    parser.add_argument("--timeout", type=float, default=20)
+    parser.add_argument("--timeout", type=float, default=Options.timeout)
     parser.add_argument("--respect-robots", action="store_true", help="skip pages that robots.txt disallows")
     parser.add_argument("--no-browser", action="store_true", help="plain crawl only: fast, but misses what scripts load")
     parser.add_argument("--no-zip", action="store_true")

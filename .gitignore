@@ -1,0 +1,4 @@
+clones/
+.playwright-mcp/
+__pycache__/
+.venv/

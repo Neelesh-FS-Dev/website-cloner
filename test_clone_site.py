@@ -153,6 +153,19 @@ class RewriteTest(unittest.TestCase):
         self.assertEqual(clone_site.absolute("http://x.test/", "%23g"), None)
         self.assertEqual(clone_site.rewrite_css(css, lambda raw: clone_site.absolute("http://x.test/", raw)), css)
 
+    def test_a_space_in_a_reference_becomes_one_encoded_url(self):
+        encoded = "http://x.test/bg%20(1).png"
+        self.assertEqual(clone_site.absolute("http://x.test/", "bg (1).png"), encoded)
+        self.assertEqual(clone_site.absolute("http://x.test/", "bg%20(1).png"), encoded)  # not encoded twice
+        self.assertEqual(clone_site.absolute("http://x.test/", "/p/a b?q=1 2"), "http://x.test/p/a%20b?q=1%202")
+        self.assertEqual(clone_site.absolute("http://x.test/", "a.png?v=1&w=2"), "http://x.test/a.png?v=1&w=2")
+
+    def test_quoted_css_urls_may_hold_parentheses_and_quotes(self):
+        self.assertEqual(clone_site.css_refs("""a{background:url("im g (1).png")}"""), ["im g (1).png"])
+        self.assertEqual(clone_site.css_refs("""a{background:url("it's.png")}"""), ["it's.png"])
+        self.assertEqual(clone_site.rewrite_css("""a{background:url("a (1).png")}""", lambda raw: "images/x.png"),
+                         'a{background:url("images/x.png")}')
+
     def test_bare_host_and_root_are_the_same_page(self):
         self.assertEqual(clone_site.absolute("http://x.test", "http://x.test"), "http://x.test/")
 

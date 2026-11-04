@@ -63,6 +63,7 @@ URL_ATTRS = ("src", "href", "xlink:href", "poster", "data-src", "data-lazy-src")
 SRCSET_ATTRS = ("srcset", "data-srcset")
 RETRY_CODES = (429, 500, 502, 503, 504)
 HTML_EXTS = ("", ".html", ".htm")
+URL_SAFE = "/%:@!$&'()*+,;="  # everything RFC 3986 allows in a path, so only the illegal characters are encoded
 ASSET_EXTS = "png|jpe?g|gif|webp|avif|svg|ico|mp4|webm|mov|m3u8|mp3|wav|ogg|woff2?|ttf|otf|json|glb|gltf|hdr|ktx2|wasm|riv|lottie"
 VIEWPORTS = (("desktop", 1440, 900, 2), ("tablet", 820, 1180, 1), ("mobile", 390, 844, 3))
 ASSET_FOLDERS = {
@@ -70,10 +71,10 @@ ASSET_FOLDERS = {
     "images": ("png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico", "bmp"),
     "media": ("mp4", "webm", "mov", "mp3", "wav", "ogg", "m3u8", "ts"),
 }
-MAX_SCROLL_STEPS = 60  # stops infinite-scroll pages from running forever
+MAX_SCROLL_STEPS = 400  # shortcut: about 250 screens, so infinite-scroll pages stop there and anything lower is lost; raise it if a long page still misses content
 MAX_VERIFY_ROUNDS = 3
 
-CSS_URL = re.compile(r"""url\(\s*(['"]?)([^'")]+?)\1\s*\)""")
+CSS_URL = re.compile(r"""url\(\s*(['"]?)(.*?)\1\s*\)""")  # a quoted url may hold ( ) ' or ", as in url("a (1).png")
 CSS_IMPORT = re.compile(r"""(@import\s+)(['"])([^'"]+)\2""")
 TAG = re.compile(r"""<[a-zA-Z](?:[^>"']|"[^"]*"|'[^']*')*>""")
 DROP_TAG = re.compile(r"<base\b[^>]*>|<meta[^>]*content-security-policy[^>]*>", re.I)
@@ -177,6 +178,12 @@ PAGE_STATS = """() => ({
   fonts: [...document.fonts].filter(f => f.status === 'loaded').length,
   canvases: document.querySelectorAll('canvas').length,
   videos: document.querySelectorAll('video').length,
+  // elements whose CSS declares motion: counted from the cascade, not from what is running, so it does not
+  // depend on when we look. A stylesheet we failed to save shows up here as a drop.
+  animated: [...document.querySelectorAll('*')].filter(e => {
+    const s = getComputedStyle(e);
+    return s.animationName !== 'none' || parseFloat(s.transitionDuration) > 0;
+  }).length,
   brokenImages: [...document.images].filter(i => i.complete && !i.naturalWidth && i.getAttribute('src'))
     .map(i => i.currentSrc || i.src),
 })"""
@@ -241,11 +248,14 @@ def absolute(base, raw):
     raw = raw.strip()
     if not raw or raw.startswith(SKIP_SCHEMES):
         return None
-    url = urldefrag(urljoin(base, raw))[0]
-    parts = urlsplit(url)
+    parts = urlsplit(urldefrag(urljoin(base, raw))[0])
     if parts.scheme not in ("http", "https"):
         return None
-    return url if parts.path else parts._replace(path="/").geturl()  # example.com and example.com/ are one page
+    # One spelling per URL. A space or a quote written literally in HTML or CSS is legal there but not in a
+    # URL: unencoded it becomes a second key for a file we already have, and urllib refuses to fetch it.
+    # "%" stays safe so an already-encoded URL is not encoded twice.
+    return parts._replace(path=quote(parts.path, safe=URL_SAFE) or "/",  # example.com and example.com/ are one page
+                          query=quote(parts.query, safe=URL_SAFE + "?")).geturl()
 
 
 def with_query_hash(name, url):
@@ -820,7 +830,7 @@ def differs(key, live, clone):
     """Whether a page stat shows a real loss. Fonts can only be lost, and small hosting badges add a few nodes."""
     if isinstance(live, list):
         return live != clone
-    if key == "fonts":
+    if key in ("fonts", "animated"):  # motion and fonts can only go missing; extra is never a loss
         return clone < live
     if key == "height":  # a late font or a running animation moves it by more than a few pixels
         return abs(clone - live) > max(200, live * 0.15)

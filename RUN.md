@@ -32,7 +32,9 @@ The last lines of the output are the result of an offline replay. `_clone/manife
 
 - `missing`: files the clone asked for and could not get
 - `page_errors`: script errors on each page
-- `differences_from_live`: pages whose element, image, font, canvas or video counts differ from the live site
+- `differences_from_live`: pages whose element, image, font, canvas, video or animated-element counts differ from
+  the live site. The animated count comes from the CSS of every element, so a stylesheet that went missing shows up
+  here as a drop even when the page still looks the right size.
 
 `dropped_by_limits` above zero means `--max-pages` or `--max-assets` cut the copy short.
 
@@ -48,7 +50,9 @@ _clone/                                    map.json, manifest.json and saved ser
 
 # View a clone
 
-The clone needs a web server, because its service worker does not run from `file://`.
+Opening `index.html` straight from the file manager works for ordinary pages: the saved links are relative, so the
+pages, styles, images and fonts all load. Use a web server when a page builds addresses in JavaScript, because the
+service worker that answers those does not run from `file://`.
 
 ```bash
 python3 -m http.server 8765 --directory clones/kreme-template.webflow.io
